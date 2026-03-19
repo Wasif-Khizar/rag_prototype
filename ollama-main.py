@@ -1,52 +1,77 @@
 from settings import settings
-from langchain_ollama import ChatOllama
+from langchain_ollama import ChatOllama, OllamaEmbeddings
+from langchain_core.documents import Document
+from langchain_text_splitters import RecursiveCharacterTextSplitter
+from langchain_community.vectorstores import FAISS
+from langchain_core.prompts import ChatPromptTemplate
+from langchain_core.runnables import RunnablePassthrough, RunnableParallel
+from langchain_core.output_parsers import StrOutputParser
+
 
 def initialize_rag():
-    # 1. Models from your settings
-    # embeddings = GoogleGenerativeAIEmbeddings(
-    #     model=settings.embedding_model,
-    #     google_api_key=settings.GOOGLE_API_KEY
-    # )
+    # 1. Models with Memory Optimizations
+    embeddings = OllamaEmbeddings(
+        model=settings.embedding_model,
+        keep_alive=0  # 0 is an integer, unloads immediately after embedding
+    )
 
-    llm = ChatGoogleGenerativeAI(
+    llm = ChatOllama(
         model=settings.model_name,
-        google_api_key=settings.GOOGLE_API_KEY,
-        temperature=0.1
+        temperature=0,
+        # FIX: Remove the quotes to make it an integer
+        keep_alive=-1,
+        reasoning= False
     )
 
     # 2. Sample Data
     docs = [
-        Document(page_content="The internal project name is 'Aether-Alpha'."),
-        Document(page_content="FAISS is used for high-speed vector retrieval."),
+        Document(page_content="red"),
+        Document(page_content="green"),
     ]
 
     # 3. Splitting & Vector Store
     text_splitter = RecursiveCharacterTextSplitter(chunk_size=500, chunk_overlap=50)
     splits = text_splitter.split_documents(docs)
-
-    # Using FAISS with your Google Embeddings
     vectorstore = FAISS.from_documents(documents=splits, embedding=embeddings)
+    retriever = vectorstore.as_retriever()
 
-    # 4. RAG Logic
-    system_prompt = (
-        "You are a helpful assistant. Use the context to answer the question.\n\n"
-        "Context: {context}"
+    # 4. Modern RAG Logic (LCEL)
+    prompt = ChatPromptTemplate.from_template("""
+    You are a helpful assistant. Use the context to answer the question.
+    Context: {context}
+    Question: {input}
+    """)
+
+    def format_docs(docs):
+        return "\n\n".join(doc.page_content for doc in docs)
+
+    # The Chain
+    rag_chain = (
+            RunnableParallel({
+                "context": retriever | format_docs,
+                "input": RunnablePassthrough()
+            })
+            | prompt
+            | llm
+            | StrOutputParser()
     )
-    prompt = ChatPromptTemplate.from_messages([
-        ("system", system_prompt),
-        ("human", "{input}"),
-    ])
 
-    # Combine documents into the prompt
-    question_answer_chain = create_stuff_documents_chain(llm, prompt)
-
-    # Create the final retrieval chain
-    return create_retrieval_chain(vectorstore.as_retriever(), question_answer_chain)
-
+    return rag_chain
 
 if __name__ == "__main__":
     rag_system = initialize_rag()
+
+    print("--- RAG System Initialized (Qwen 3.5 Local) ---")
+
     while True:
-        query = input("What would you like to ask?\n")
-        result = rag_system.invoke({"input": query})
-        print(f"\n--- ANSWER ---\n{result['answer']}")
+        query = input("\nWhat would you like to ask? (type 'exit' to quit)\n> ")
+        if query.lower() in ['exit', 'quit']: break
+
+        print(f"\n--- ANSWER ---")
+
+        # CHANGED: Use .stream() instead of .invoke()
+        # flush=True ensures the text appears in the console immediately
+        for chunk in rag_system.stream(query):
+            print(chunk, end="", flush=True)
+
+        print("\n" + "-" * 15)
